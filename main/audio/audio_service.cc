@@ -17,6 +17,17 @@
 
 #define TAG "AudioService"
 
+namespace {
+void PrepareAudioInputResume(AudioCodec* codec) {
+    if (codec == nullptr || !codec->output_enabled()) {
+        return;
+    }
+
+    ESP_LOGI(TAG, "Disable audio output before enabling audio input");
+    codec->EnableOutput(false);
+    vTaskDelay(pdMS_TO_TICKS(60));
+}
+}
 
 AudioService::AudioService() {
     event_group_ = xEventGroupCreate();
@@ -274,7 +285,9 @@ void AudioService::AudioOutputTask() {
             esp_timer_start_periodic(audio_power_timer_, AUDIO_POWER_CHECK_INTERVAL_MS * 1000);
             codec_->EnableOutput(true);
         }
+        audio_output_busy_ = true;
         codec_->OutputData(task->pcm);
+        audio_output_busy_ = false;
 
         /* Update the last output time */
         last_output_time_ = std::chrono::steady_clock::now();
@@ -289,6 +302,7 @@ void AudioService::AudioOutputTask() {
 #endif
     }
 
+    audio_output_busy_ = false;
     ESP_LOGW(TAG, "Audio output task stopped");
 }
 
@@ -459,6 +473,7 @@ void AudioService::EnableWakeWordDetection(bool enable) {
 
     ESP_LOGD(TAG, "%s wake word detection", enable ? "Enabling" : "Disabling");
     if (enable) {
+        PrepareAudioInputResume(codec_);
         if (!wake_word_initialized_) {
             if (!wake_word_->Initialize(codec_, models_list_)) {
                 ESP_LOGE(TAG, "Failed to initialize wake word");
@@ -477,6 +492,7 @@ void AudioService::EnableWakeWordDetection(bool enable) {
 void AudioService::EnableVoiceProcessing(bool enable) {
     ESP_LOGD(TAG, "%s voice processing", enable ? "Enabling" : "Disabling");
     if (enable) {
+        PrepareAudioInputResume(codec_);
         if (!audio_processor_initialized_) {
             audio_processor_->Initialize(codec_, OPUS_FRAME_DURATION_MS, models_list_);
             audio_processor_initialized_ = true;
@@ -622,6 +638,24 @@ void AudioService::PlaySound(const std::string_view& ogg) {
 bool AudioService::IsIdle() {
     std::lock_guard<std::mutex> lock(audio_queue_mutex_);
     return audio_encode_queue_.empty() && audio_decode_queue_.empty() && audio_playback_queue_.empty() && audio_testing_queue_.empty();
+}
+
+bool AudioService::WaitForPlaybackDrain(int timeout_ms) {
+    auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+    while (true) {
+        {
+            std::lock_guard<std::mutex> lock(audio_queue_mutex_);
+            if (audio_decode_queue_.empty() && audio_playback_queue_.empty() && !audio_output_busy_.load()) {
+                return true;
+            }
+        }
+
+        if (timeout_ms <= 0 || std::chrono::steady_clock::now() >= deadline) {
+            return false;
+        }
+
+        vTaskDelay(pdMS_TO_TICKS(20));
+    }
 }
 
 void AudioService::ResetDecoder() {

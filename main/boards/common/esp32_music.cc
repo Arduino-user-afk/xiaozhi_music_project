@@ -1260,7 +1260,7 @@ void Esp32Music::PlayAudioStream() {
     bool requested_close_listening_session = false;
 
     auto process_complete_ogg_packet = [&](const uint8_t* pkt_ptr, size_t pkt_len) -> int {
-        if (!is_playing_ || !is_downloading_) {
+        if (!is_playing_) {
             return 0;
         }
         if (!pkt_ptr || pkt_len == 0) {
@@ -1827,6 +1827,17 @@ void Esp32Music::PlayAudioStream() {
     // 清理
     if (mp3_input_buffer) {
         heap_caps_free(mp3_input_buffer);
+    }
+
+    if (audio_format_ == AUDIO_FORMAT_OGG) {
+        constexpr int kPlaybackDrainTimeoutMs = 4000;
+        bool drained = audio_service.WaitForPlaybackDrain(kPlaybackDrainTimeoutMs);
+        if (drained) {
+            ESP_LOGI(TAG, "Playback queues drained before cleanup");
+        } else {
+            ESP_LOGW(TAG, "Timed out waiting %d ms for playback queue drain before cleanup",
+                     kPlaybackDrainTimeoutMs);
+        }
     }
     
     // 播放结束时进行基本清理，但不调用StopStreaming避免线程自我等待
